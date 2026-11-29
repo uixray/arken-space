@@ -2309,10 +2309,10 @@ function AppContent({
           />
           {!previewSnapshot &&
             snapshot.me.role === "GM" &&
-            snapshot.campaign.id === "eb6a55c4-a821-4739-8d4a-a1028e9d9092" &&
             new URLSearchParams(window.location.search).has("editor-pilot") && (
               <EditorPilot
                 campaignId={snapshot.campaign.id}
+                campaignName={snapshot.campaign.name}
                 draftId={
                   new URLSearchParams(window.location.search).get(
                     "editor-pilot",
