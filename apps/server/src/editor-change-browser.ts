@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { timingSafeEqual } from "node:crypto";
-import { and, eq, isNotNull, isNull, ne, type SQL } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, type SQL } from "drizzle-orm";
 import { campaignArchiveState, campaigns, memberships, users } from "@arken/db";
 import { z } from "zod";
 import { authFromSessionToken } from "./auth.js";
@@ -22,7 +22,7 @@ type Database = ReturnType<typeof import("@arken/db").createDatabase>["db"];
 
 const codexAccessSchema = z.object({
   userId: z.string().uuid(),
-  excludedCampaignId: z.string().uuid(),
+  campaignId: z.string().uuid(),
   tokenHash: z.string().regex(/^[0-9a-f]{64}$/),
 });
 
@@ -48,7 +48,7 @@ export function registerBrowserEditor(
   const membershipId = process.env.ARKEN_EDITOR_PILOT_MEMBERSHIP_ID;
   const codexSettings = {
     userId: process.env.ARKEN_EDITOR_CODEX_USER_ID,
-    excludedCampaignId: process.env.ARKEN_EDITOR_CODEX_EXCLUDED_CAMPAIGN_ID,
+    campaignId: process.env.ARKEN_EDITOR_CODEX_CAMPAIGN_ID,
     tokenHash: process.env.ARKEN_EDITOR_CODEX_TOKEN_HASH,
   };
   const codex = Object.values(codexSettings).some(Boolean)
@@ -92,7 +92,7 @@ export function registerBrowserEditor(
   const codexScope = codex
     ? and(
         eq(users.id, codex.userId),
-        ne(memberships.campaignId, codex.excludedCampaignId),
+        eq(memberships.campaignId, codex.campaignId),
       )
     : undefined;
 
@@ -115,10 +115,10 @@ export function registerBrowserEditor(
 
   registerEditorChangeRoutes(app, {
     approvalOrigin: new URL(env.PUBLIC_URL).origin,
+    directWrites: codex !== undefined,
     async authorize(request, capability) {
       const authorization = request.headers.authorization;
       if (authorization) {
-        if (capability !== "prepare") return null;
         if (codexScope && matchesToken(authorization, codex?.tokenHash)) {
           const selected = z
             .string()
@@ -131,6 +131,7 @@ export function registerBrowserEditor(
           return actor ?? null;
         }
         if (
+          capability !== "prepare" ||
           !campaignId ||
           !membershipId ||
           !matchesToken(authorization, tokenHash)

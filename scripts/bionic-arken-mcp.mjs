@@ -10,11 +10,16 @@ if (base.protocol !== "https:" && base.origin !== "http://127.0.0.1:3001") {
 }
 const token = process.env.ARKEN_EDITOR_TOKEN;
 const codex = process.env.ARKEN_EDITOR_MODE === "codex";
+let boundCampaign;
 const kind = { type: "string", enum: ["character-stat", "skill", "material"] };
 const id = { type: "string", format: "uuid" };
 const target = { kind, id };
 const instructions =
   "Понимай обычные фразы вроде «Подними Мире силу на 1». Сам найди запись, прочитай её ревизию и рассчитай новое значение. При неоднозначности задай короткий вопрос. После предпросмотра покажи только строки изменений и короткую ссылку «Подтвердить». Не показывай JSON, ID, ревизии и названия инструментов. Жди подтверждения в Arken Space.";
+const codexInstructions =
+  "Отвечай по-русски. Это подключение работает с одной кампанией Arken Space. Найди нужную запись по названию и прочитай её ревизию. " +
+  "Если пользователь просит внести правку, создать запись или откатить изменение, подготовь черновик и сразу вызови apply_preview с полученным ID. " +
+  "Затем проверь результат и историю. Если просили только показать предпросмотр, остановись после подготовки черновика. Скрывай служебные ID.";
 const fieldLabels = {
   strength: "Сила",
   name: "Название",
@@ -36,7 +41,7 @@ const tools = [
   {
     name: "preview_creation",
     description:
-      "Подготовить создание записи. Для character-stat передай name, для skill — name и description, для material — title и body. Запись появится после подтверждения.",
+      "Подготовить создание записи. Для character-stat передай name, для skill — name и description, для material — title и body.",
     inputSchema: schema({
       kind,
       values: { type: "object", additionalProperties: string },
@@ -45,7 +50,7 @@ const tools = [
   {
     name: "preview_bug_report",
     description:
-      "Подготовить баг-репорт для входящих Arken Space. Уточни пропущенные факты, покажи ссылку на отправку.",
+      "Подготовить баг-репорт для входящих Arken Space. Уточни пропущенные факты.",
     inputSchema: schema({
       title: string,
       steps: string,
@@ -65,7 +70,7 @@ const tools = [
   },
   {
     name: "preview_change",
-    description: "Подготовить черновик и ссылку для подтверждения человеком",
+    description: "Подготовить черновик правки и показать разницу",
     inputSchema: schema({
       ...target,
       revision: { type: "integer", minimum: 0 },
@@ -82,7 +87,7 @@ const tools = [
   },
   {
     name: "preview_restore",
-    description: "Подготовить откат и ссылку для подтверждения человеком",
+    description: "Подготовить откат сохранённой версии и показать разницу",
     inputSchema: schema({ changeId: id }),
   },
 ];
@@ -90,28 +95,37 @@ const tools = [
 const campaignTools = [
   {
     name: "list_campaigns",
-    description: "Активные кампании с правами мастера для этого подключения",
+    description: "Показать кампанию, к которой привязано подключение",
     inputSchema: schema({}),
   },
-  ...tools.map((tool) => ({
-    ...tool,
-    inputSchema: schema({
-      campaignId: { ...id, description: "ID из list_campaigns" },
-      ...tool.inputSchema.properties,
-    }),
-  })),
+  ...tools,
+  {
+    name: "apply_preview",
+    description: "Применить подготовленную правку, создание записи или откат",
+    inputSchema: schema({ changeId: id }),
+    annotations: { idempotentHint: true },
+  },
 ];
+
+async function configuredCampaign() {
+  const campaigns = await requestApi("/api/editor/campaigns");
+  if (campaigns.length !== 1)
+    throw new Error("Для этого подключения требуется одна доступная кампания.");
+  boundCampaign = campaigns[0];
+  return boundCampaign;
+}
 
 async function call({ name, arguments: args }) {
   if (!token) throw new Error("Настройте токен Arken Space.");
   if (codex && name === "list_campaigns") {
-    const campaigns = await requestApi("/api/editor/campaigns");
-    return { content: [{ type: "text", text: JSON.stringify(campaigns) }] };
+    const campaign = await configuredCampaign();
+    return { content: [{ type: "text", text: JSON.stringify([campaign]) }] };
   }
   if (!args || typeof args !== "object")
     throw new Error("Некорректные параметры.");
-  if (codex && typeof args.campaignId !== "string")
-    throw new Error("Укажите кампанию из списка.");
+  const campaignId = codex
+    ? (boundCampaign ?? (await configuredCampaign())).id
+    : undefined;
   const query = new URLSearchParams({ kind: args.kind, id: args.id });
   let path,
     body,
@@ -166,17 +180,31 @@ async function call({ name, arguments: args }) {
       path = `/api/editor/changes/${args.changeId}/restore-preview`;
       method = "POST";
       break;
+    case "apply_preview":
+      if (
+        !codex ||
+        typeof args.changeId !== "string" ||
+        !/^[\da-f-]{36}$/i.test(args.changeId)
+      )
+        throw new Error("Некорректный ID операции.");
+      path = `/api/editor/changes/${args.changeId}/confirm`;
+      method = "POST";
+      break;
     default:
       throw new Error("Неизвестный инструмент.");
   }
-  const result = await requestApi(path, method, body, args.campaignId);
+  const result = await requestApi(path, method, body, campaignId);
   if (result?.approvalUrl && result.after && result.before) {
     const lines = Object.entries(result.after).map(([key, value]) => {
       const label = result.fieldLabels?.[key] ?? fieldLabels[key] ?? key;
       const before = result.creates ? "" : `${result.before[key] ?? "—"} → `;
       return `${label} ${before}${value ?? "—"}`;
     });
-    lines.push(`[Подтвердить](${result.approvalUrl})`);
+    lines.push(
+      codex
+        ? `ID черновика: ${result.id}`
+        : `[Подтвердить](${result.approvalUrl})`,
+    );
     return { content: [{ type: "text", text: lines.join("\n") }] };
   }
   return { content: [{ type: "text", text: JSON.stringify(result) }] };
@@ -252,11 +280,7 @@ for await (const line of createInterface({ input: process.stdin })) {
               : "2025-03-26",
             capabilities: { tools: {} },
             serverInfo: { name: "arken-space", version: "0.1.0" },
-            instructions: codex
-              ? "Отвечай по-русски. Сначала вызови list_campaigns и выбери кампанию по названию. " +
-                "Передавай campaignId во всех запросах к записям. " +
-                instructions
-              : instructions,
+            instructions: codex ? codexInstructions : instructions,
           },
         });
         break;

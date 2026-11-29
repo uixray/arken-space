@@ -35,8 +35,7 @@ type Values = z.infer<typeof draftSchema>["values"];
 
 interface Options {
   approvalOrigin: string;
-  // The two capabilities must use distinct credentials. Only the human
-  // session may confirm, with normal session, origin and CSRF checks.
+  directWrites?: boolean;
   authorize(
     request: FastifyRequest,
     capability: "prepare" | "confirm",
@@ -94,7 +93,10 @@ export function registerEditorChangeRoutes(
   }
 
   app.get("/api/editor/capabilities", (request, reply) =>
-    handle(request, reply, "prepare", async () => ({ creation: true })),
+    handle(request, reply, "prepare", async () => ({
+      creation: true,
+      ...(options.directWrites && { directWrites: true }),
+    })),
   );
   app.post("/api/editor/changes", { bodyLimit: 32_768 }, (request, reply) =>
     handle(request, reply, "prepare", async (actor) => {
