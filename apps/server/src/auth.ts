@@ -27,7 +27,7 @@ export interface AuthContext {
 
 export interface SessionAuthContext extends AuthContext {
   sessionId: string;
-  authSource: (typeof sessions.$inferSelect)["authSource"];
+  authSource?: (typeof sessions.$inferSelect)["authSource"];
 }
 
 export type SessionProvenance =
