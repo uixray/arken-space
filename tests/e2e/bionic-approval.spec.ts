@@ -37,15 +37,19 @@ for (const scenario of [
     revision: 0,
   },
 ])
-  test(`Bionic ${scenario.kind} writes only on explicit approval`, async ({
+  test(`Editor ${scenario.kind} writes only on explicit approval`, async ({
     page,
   }) => {
-    const campaignId = "eb6a55c4-a821-4739-8d4a-a1028e9d9092";
+    const campaignId = "f5bbc188-550a-4dee-ae04-e17f7a2b8e5e";
     const draftId = "8fde32df-8ec4-4a67-a436-57b6d34bd2b8";
     const fixture = buildGameSnapshot("GM");
     const snapshot = {
       ...fixture,
-      campaign: { ...fixture.campaign, id: campaignId },
+      campaign: {
+        ...fixture.campaign,
+        id: campaignId,
+        name: "Arken — первая кампания",
+      },
     };
     const draft = {
       id: draftId,
@@ -122,9 +126,12 @@ for (const scenario of [
     });
     await page.goto(`/campaign/${campaignId}?editor-pilot=${draftId}`);
     const panel = page.getByRole("region", {
-      name: "Редактор Bionic",
+      name: "Подтверждение правки",
       exact: true,
     });
+    await expect(panel.getByRole("heading")).toHaveText(
+      "Подтверждение правки · Arken — первая кампания",
+    );
     await panel
       .getByRole("button", { name: "Предпросмотр", exact: true })
       .click();

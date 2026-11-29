@@ -15,9 +15,15 @@ it("confirms and restores three real domain records in a migrated test database"
   const db = drizzle(pg, { schema });
   const app = Fastify();
   const campaignId = crypto.randomUUID();
+  const excludedId = crypto.randomUUID();
+  const secondId = crypto.randomUUID();
+  const playerId = crypto.randomUUID();
+  const archivedId = crypto.randomUUID();
   const userId = crypto.randomUUID();
   const accountSessionId = crypto.randomUUID();
   const mcpToken = randomBytes(32).toString("base64url");
+  const legacyToken = randomBytes(32).toString("base64url");
+  const legacyMembershipId = crypto.randomUUID();
   const sessionToken = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + 120_000);
   const actor = {
@@ -29,20 +35,29 @@ it("confirms and restores three real domain records in a migrated test database"
   const characterId = crypto.randomUUID(),
     skillId = crypto.randomUUID(),
     postId = crypto.randomUUID();
-  const mcp = { authorization: `Bearer ${mcpToken}` };
+  const bearer = { authorization: `Bearer ${mcpToken}` };
+  const mcp = { ...bearer, "x-arken-campaign-id": campaignId };
+  const legacy = { authorization: `Bearer ${legacyToken}` };
   const browser = {
     cookie: `${env.SESSION_COOKIE_NAME}=${sessionToken}`,
     origin: new URL(env.WEB_ORIGIN).origin,
     "x-arken-campaign-id": campaignId,
   };
-  vi.stubEnv("ARKEN_EDITOR_PILOT_CAMPAIGN_ID", campaignId);
-  vi.stubEnv("ARKEN_EDITOR_PILOT_MEMBERSHIP_ID", actor.membershipId);
-  vi.stubEnv("ARKEN_EDITOR_PILOT_TOKEN_HASH", hashToken(mcpToken));
+  vi.stubEnv("ARKEN_EDITOR_PILOT_CAMPAIGN_ID", excludedId);
+  vi.stubEnv("ARKEN_EDITOR_PILOT_MEMBERSHIP_ID", legacyMembershipId);
+  vi.stubEnv("ARKEN_EDITOR_PILOT_TOKEN_HASH", hashToken(legacyToken));
+  vi.stubEnv("ARKEN_EDITOR_CODEX_USER_ID", userId);
+  vi.stubEnv("ARKEN_EDITOR_CODEX_EXCLUDED_CAMPAIGN_ID", excludedId);
+  vi.stubEnv("ARKEN_EDITOR_CODEX_TOKEN_HASH", hashToken(mcpToken));
   try {
     await app.register(cookie);
-    await db
-      .insert(schema.campaigns)
-      .values({ id: campaignId, name: "Бал Амбериона · тест" });
+    await db.insert(schema.campaigns).values([
+      { id: campaignId, name: "Arken — первая кампания" },
+      { id: excludedId, name: "Бал Амбериона" },
+      { id: secondId, name: "QA" },
+      { id: playerId, name: "Доступ игрока" },
+      { id: archivedId, name: "Архив" },
+    ]);
     await db.insert(schema.users).values({
       id: userId,
       identityKind: "HOSTED",
@@ -50,9 +65,20 @@ it("confirms and restores three real domain records in a migrated test database"
       hostedApprovedAt: new Date(),
       passwordHash: "unused-test-hash",
     });
-    await db
-      .insert(schema.memberships)
-      .values({ id: actor.membershipId, ...actor, userId });
+    await db.insert(schema.memberships).values([
+      { id: actor.membershipId, ...actor, userId },
+      { ...actor, id: legacyMembershipId, campaignId: excludedId, userId },
+      { ...actor, campaignId: secondId, userId },
+      { ...actor, campaignId: playerId, role: "PLAYER", userId },
+      { ...actor, campaignId: archivedId, userId },
+    ]);
+    await db.insert(schema.campaignArchiveState).values({
+      campaignId: archivedId,
+      archivedAt: new Date(),
+      revision: 1,
+      lastActionId: crypto.randomUUID(),
+      lastActorUserId: userId,
+    });
     await db.insert(schema.accountSessions).values({
       id: accountSessionId,
       userId,
@@ -111,6 +137,32 @@ it("confirms and restores three real domain records in a migrated test database"
       transaction: <T>(run: (tx: ReturnType<typeof wrap<Tx>>) => Promise<T>) =>
         db.transaction((tx) => run(wrap(tx))),
     } as never);
+    const list = (headers: Record<string, string> = bearer) =>
+      app.inject({ url: "/api/editor/campaigns", headers });
+    expect((await list()).json()).toEqual([
+      { id: campaignId, name: "Arken — первая кампания" },
+      { id: secondId, name: "QA" },
+    ]);
+    expect((await list(legacy)).statusCode).toBe(403);
+    const capabilities = (headers: Record<string, string>) =>
+      app.inject({ url: "/api/editor/capabilities", headers });
+    expect((await capabilities(legacy)).statusCode).toBe(200);
+    expect((await capabilities(bearer)).statusCode).toBe(403);
+    for (const deniedId of [
+      excludedId,
+      playerId,
+      archivedId,
+      crypto.randomUUID(),
+    ]) {
+      expect(
+        (
+          await capabilities({
+            ...bearer,
+            "x-arken-campaign-id": deniedId,
+          })
+        ).statusCode,
+      ).toBe(403);
+    }
     const rejected = await app.inject({
       url: "/api/editor/search?kind=skill&q=Шаг",
       headers: {
@@ -123,6 +175,11 @@ it("confirms and restores three real domain records in a migrated test database"
       headers: mcp,
     });
     expect(search.json()).toEqual([{ id: skillId, name: "Шаг", revision: 0 }]);
+    const crossCampaign = await app.inject({
+      url: `/api/editor/target?kind=skill&id=${skillId}`,
+      headers: { ...bearer, "x-arken-campaign-id": secondId },
+    });
+    expect(crossCampaign.statusCode).toBe(404);
     await db
       .update(schema.users)
       .set({ disabledAt: new Date() })
@@ -336,6 +393,7 @@ it("confirms and restores three real domain records in a migrated test database"
       headers: mcp,
     });
     expect(revoked.statusCode).toBe(403);
+    expect((await list()).json()).toEqual([{ id: secondId, name: "QA" }]);
   } finally {
     vi.unstubAllEnvs();
     await app.close();

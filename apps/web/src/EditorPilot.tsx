@@ -66,9 +66,11 @@ function Changes({ draft }: { draft: Draft }) {
 
 export function EditorPilot({
   campaignId,
+  campaignName,
   draftId,
 }: {
   campaignId: string;
+  campaignName: string;
   draftId: string;
 }) {
   const [draft, setDraft] = useState<Draft>();
@@ -98,8 +100,8 @@ export function EditorPilot({
   }
 
   return (
-    <section aria-label="Редактор Bionic">
-      <h2>Редактор Bionic · Бал Амбериона</h2>
+    <section aria-label="Подтверждение правки">
+      <h2>Подтверждение правки · {campaignName}</h2>
       <button
         disabled={busy}
         onClick={() =>

@@ -9,6 +9,7 @@ if (base.protocol !== "https:" && base.origin !== "http://127.0.0.1:3001") {
   throw new Error("ARKEN_EDITOR_URL must use HTTPS");
 }
 const token = process.env.ARKEN_EDITOR_TOKEN;
+const codex = process.env.ARKEN_EDITOR_MODE === "codex";
 const kind = { type: "string", enum: ["character-stat", "skill", "material"] };
 const id = { type: "string", format: "uuid" };
 const target = { kind, id };
@@ -54,7 +55,7 @@ const tools = [
   },
   {
     name: "search_records",
-    description: "Найти записи по названию в Бале Амбериона",
+    description: "Найти записи по названию в кампании",
     inputSchema: schema({ kind, query: { type: "string" } }),
   },
   {
@@ -86,10 +87,31 @@ const tools = [
   },
 ];
 
+const campaignTools = [
+  {
+    name: "list_campaigns",
+    description: "Активные кампании с правами мастера для этого подключения",
+    inputSchema: schema({}),
+  },
+  ...tools.map((tool) => ({
+    ...tool,
+    inputSchema: schema({
+      campaignId: { ...id, description: "ID из list_campaigns" },
+      ...tool.inputSchema.properties,
+    }),
+  })),
+];
+
 async function call({ name, arguments: args }) {
-  if (!token) throw new Error("Настройте токен пилота.");
+  if (!token) throw new Error("Настройте токен Arken Space.");
+  if (codex && name === "list_campaigns") {
+    const campaigns = await requestApi("/api/editor/campaigns");
+    return { content: [{ type: "text", text: JSON.stringify(campaigns) }] };
+  }
   if (!args || typeof args !== "object")
     throw new Error("Некорректные параметры.");
+  if (codex && typeof args.campaignId !== "string")
+    throw new Error("Укажите кампанию из списка.");
   const query = new URLSearchParams({ kind: args.kind, id: args.id });
   let path,
     body,
@@ -105,7 +127,15 @@ async function call({ name, arguments: args }) {
     case "preview_bug_report":
       path = "/api/editor/creations";
       method = "POST";
-      body = { kind: "bug-report", values: args };
+      body = {
+        kind: "bug-report",
+        values: {
+          title: args.title,
+          steps: args.steps,
+          expected: args.expected,
+          actual: args.actual,
+        },
+      };
       break;
     case "search_records":
       path =
@@ -139,18 +169,7 @@ async function call({ name, arguments: args }) {
     default:
       throw new Error("Неизвестный инструмент.");
   }
-  const response = await globalThis.fetch(new URL(path, base.origin), {
-    method,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    redirect: "error",
-    signal: globalThis.AbortSignal.timeout(15000),
-    headers: {
-      authorization: `Bearer ${token}`,
-      ...(body && { "content-type": "application/json" }),
-    },
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
+  const result = await requestApi(path, method, body, args.campaignId);
   if (result?.approvalUrl && result.after && result.before) {
     const lines = Object.entries(result.after).map(([key, value]) => {
       const label = result.fieldLabels?.[key] ?? fieldLabels[key] ?? key;
@@ -163,6 +182,23 @@ async function call({ name, arguments: args }) {
   return { content: [{ type: "text", text: JSON.stringify(result) }] };
 }
 
+async function requestApi(path, method = "GET", body, campaignId) {
+  const response = await globalThis.fetch(new URL(path, base.origin), {
+    method,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: "error",
+    signal: globalThis.AbortSignal.timeout(15000),
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(codex && campaignId && { "x-arken-campaign-id": campaignId }),
+      ...(body && { "content-type": "application/json" }),
+    },
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
+  return result;
+}
+
 function send(id, response) {
   process.stdout.write(
     JSON.stringify({ jsonrpc: "2.0", id, ...response }) + "\n",
@@ -170,6 +206,7 @@ function send(id, response) {
 }
 
 async function listTools() {
+  if (codex) return campaignTools;
   // The installed launcher can be newer than the deployed campaign API.
   const existingTools = tools.filter(
     ({ name }) => name !== "preview_creation" && name !== "preview_bug_report",
@@ -215,7 +252,11 @@ for await (const line of createInterface({ input: process.stdin })) {
               : "2025-03-26",
             capabilities: { tools: {} },
             serverInfo: { name: "arken-space", version: "0.1.0" },
-            instructions,
+            instructions: codex
+              ? "Отвечай по-русски. Сначала вызови list_campaigns и выбери кампанию по названию. " +
+                "Передавай campaignId во всех запросах к записям. " +
+                instructions
+              : instructions,
           },
         });
         break;
