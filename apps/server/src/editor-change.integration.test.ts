@@ -47,7 +47,7 @@ it("confirms and restores three real domain records in a migrated test database"
   vi.stubEnv("ARKEN_EDITOR_PILOT_MEMBERSHIP_ID", legacyMembershipId);
   vi.stubEnv("ARKEN_EDITOR_PILOT_TOKEN_HASH", hashToken(legacyToken));
   vi.stubEnv("ARKEN_EDITOR_CODEX_USER_ID", userId);
-  vi.stubEnv("ARKEN_EDITOR_CODEX_EXCLUDED_CAMPAIGN_ID", excludedId);
+  vi.stubEnv("ARKEN_EDITOR_CODEX_CAMPAIGN_ID", campaignId);
   vi.stubEnv("ARKEN_EDITOR_CODEX_TOKEN_HASH", hashToken(mcpToken));
   try {
     await app.register(cookie);
@@ -141,15 +141,18 @@ it("confirms and restores three real domain records in a migrated test database"
       app.inject({ url: "/api/editor/campaigns", headers });
     expect((await list()).json()).toEqual([
       { id: campaignId, name: "Arken — первая кампания" },
-      { id: secondId, name: "QA" },
     ]);
     expect((await list(legacy)).statusCode).toBe(403);
     const capabilities = (headers: Record<string, string>) =>
       app.inject({ url: "/api/editor/capabilities", headers });
     expect((await capabilities(legacy)).statusCode).toBe(200);
     expect((await capabilities(bearer)).statusCode).toBe(403);
+    expect((await capabilities(mcp)).json()).toMatchObject({
+      directWrites: true,
+    });
     for (const deniedId of [
       excludedId,
+      secondId,
       playerId,
       archivedId,
       crypto.randomUUID(),
@@ -179,7 +182,7 @@ it("confirms and restores three real domain records in a migrated test database"
       url: `/api/editor/target?kind=skill&id=${skillId}`,
       headers: { ...bearer, "x-arken-campaign-id": secondId },
     });
-    expect(crossCampaign.statusCode).toBe(404);
+    expect(crossCampaign.statusCode).toBe(403);
     await db
       .update(schema.users)
       .set({ disabledAt: new Date() })
@@ -222,11 +225,20 @@ it("confirms and restores three real domain records in a migrated test database"
           headers: {
             ...browser,
             "x-arken-editor-confirm": "explicit",
-            ...(human ? {} : mcp),
+            ...(human ? {} : legacy),
           },
         });
       expect((await confirm(first, false)).statusCode).toBe(403);
       const confirmUrl = `/api/editor/changes/${first}/confirm`;
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: confirmUrl,
+            headers: { ...bearer, "x-arken-campaign-id": excludedId },
+          })
+        ).statusCode,
+      ).toBe(403);
       expect(
         (
           await app.inject({
@@ -261,7 +273,10 @@ it("confirms and restores three real domain records in a migrated test database"
           headers: mcp,
         });
       expect((await read()).json().values[field]).toBe(before);
-      const saved = await confirm(first, true);
+      const saved =
+        kind === "skill"
+          ? await app.inject({ method: "POST", url: confirmUrl, headers: mcp })
+          : await confirm(first, true);
       expect(saved.statusCode, saved.body).toBe(200);
       expect(saved.json().committedRevision).toBe(1);
       expect((await read()).json().values[field]).toBe(after);
@@ -272,7 +287,15 @@ it("confirms and restores three real domain records in a migrated test database"
       });
       expect(restore.statusCode, restore.body).toBe(200);
       expect(restore.json().after[field]).toBe(before);
-      const restored = await confirm(restore.json().id, true);
+      const restoreId = restore.json().id;
+      const restored =
+        kind === "skill"
+          ? await app.inject({
+              method: "POST",
+              url: `/api/editor/changes/${restoreId}/confirm`,
+              headers: mcp,
+            })
+          : await confirm(restoreId, true);
       expect(restored.statusCode, restored.body).toBe(200);
       expect(restored.json().committedRevision).toBe(2);
       expect((await read()).json().values[field]).toBe(before);
@@ -336,15 +359,22 @@ it("confirms and restores three real domain records in a migrated test database"
           await app.inject({
             method: "POST",
             url,
-            headers: { ...headers, ...mcp },
+            headers: { ...headers, ...legacy },
           })
         ).statusCode,
       ).toBe(403);
-      const confirmed = await app.inject({ method: "POST", url, headers });
+      const writeHeaders = kind === "material" ? mcp : headers;
+      const confirmed = await app.inject({
+        method: "POST",
+        url,
+        headers: writeHeaders,
+      });
       expect(confirmed.statusCode, confirmed.body).toBe(200);
       expect(confirmed.json().committedRevision).toBe(0);
       expect(
-        (await app.inject({ method: "POST", url, headers })).json(),
+        (
+          await app.inject({ method: "POST", url, headers: writeHeaders })
+        ).json(),
       ).toEqual(confirmed.json());
       expect((await history()).json()).toHaveLength(1);
       if (kind === "bug-report") {
@@ -393,7 +423,16 @@ it("confirms and restores three real domain records in a migrated test database"
       headers: mcp,
     });
     expect(revoked.statusCode).toBe(403);
-    expect((await list()).json()).toEqual([{ id: secondId, name: "QA" }]);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/editor/changes/${crypto.randomUUID()}/confirm`,
+          headers: mcp,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect((await list()).json()).toEqual([]);
   } finally {
     vi.unstubAllEnvs();
     await app.close();
