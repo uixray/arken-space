@@ -23,11 +23,12 @@ if (-not (Test-Path -LiteralPath $TokenFile -PathType Leaf)) {
     throw 'Run this script once with -SetToken to store the Arken Space token.'
 }
 
-$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $token = ConvertTo-SecureString ((Get-Content -LiteralPath $TokenFile -Raw).Trim())
 $pointer = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($token)
 try {
     $env:ARKEN_EDITOR_MODE = 'codex'
+    $env:ARKEN_EDITOR_URL = 'https://arken-khar.space'
     $env:ARKEN_EDITOR_TOKEN = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
     & $node (Join-Path $PSScriptRoot 'bionic-arken-mcp.mjs')
     exit $LASTEXITCODE
